@@ -1,0 +1,5 @@
+target/
+vet-service/target/
+.git/
+k8s/
+*.md

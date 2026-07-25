@@ -1,0 +1,93 @@
+# Ronda B - arquitectura Strangler Fig
+#
+#   cliente -> gateway (nginx, :8080)
+#                |-- /vets*  -> vet-service (N replicas) -> postgres-vet
+#                `-- /**     -> modernizado             -> postgres-modernizado
+#
+# Levantar:  docker compose -f docker-compose.ronda-b.yml up -d --build
+# Escalar:   docker compose -f docker-compose.ronda-b.yml up -d --scale vet-service=3
+#
+# Ni `modernizado` ni `vet-service` publican puertos al host: el unico punto de
+# entrada es el gateway. Tampoco llevan `container_name`, porque eso impediria
+# escalar el servicio a varias replicas.
+
+services:
+
+  postgres-modernizado:
+    image: postgres:18.3
+    environment:
+      - POSTGRES_USER=petclinic
+      - POSTGRES_PASSWORD=petclinic
+      - POSTGRES_DB=petclinic
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U petclinic -d petclinic"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  postgres-vet:
+    image: postgres:18.3
+    # max_connections por defecto es 100. Cada replica del vet-service abre su propio
+    # pool Hikari de 100, asi que con 3 replicas se piden 300 y Postgres rechaza el
+    # arranque con "sorry, too many clients already". Es el efecto colateral clasico de
+    # replicar un servicio contra una base compartida: el pool deja de ser un limite por
+    # aplicacion y pasa a ser un limite por instancia. 500 da margen hasta 4 replicas.
+    command: ["postgres", "-c", "max_connections=500"]
+    environment:
+      - POSTGRES_USER=vet
+      - POSTGRES_PASSWORD=vet
+      - POSTGRES_DB=vetdb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vet -d vetdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  modernizado:
+    build:
+      context: .
+      dockerfile: Dockerfile.modernizado
+    environment:
+      # El perfil `strangler` desactiva VetController: el monolito deja de atender /vets*
+      - SPRING_PROFILES_ACTIVE=postgres,strangler
+      - POSTGRES_URL=jdbc:postgresql://postgres-modernizado/petclinic
+      - POSTGRES_USER=petclinic
+      - POSTGRES_PASS=petclinic
+      # Mismo tamano de pool que en la Ronda A: no tocar, o se rompe la comparabilidad
+      - SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=100
+    depends_on:
+      postgres-modernizado:
+        condition: service_healthy
+
+  vet-service:
+    build:
+      context: ./vet-service
+    environment:
+      - SPRING_PROFILES_ACTIVE=postgres
+      - POSTGRES_URL=jdbc:postgresql://postgres-vet/vetdb
+      - POSTGRES_USER=vet
+      - POSTGRES_PASS=vet
+      # Igual que el modernizado, para que la diferencia medida no venga del pool
+      - SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=100
+    depends_on:
+      postgres-vet:
+        condition: service_healthy
+
+  gateway:
+    image: nginx:1.29-alpine
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      modernizado:
+        condition: service_healthy
+      vet-service:
+        condition: service_healthy
+    healthcheck:
+      # 127.0.0.1 explicito: dentro del contenedor `localhost` resuelve primero a ::1 y
+      # nginx solo escucha en IPv4, asi que con el nombre el healthcheck da "refused".
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/gateway/health | grep -q UP"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
