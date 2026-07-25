@@ -17,6 +17,7 @@ package org.springframework.samples.petclinic.vet;
 
 import java.util.List;
 
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -32,6 +33,13 @@ import org.springframework.web.bind.annotation.ResponseBody;
  * @author Ken Krebs
  * @author Arjen Poutsma
  */
+// Ronda B (Strangler Fig): con el perfil `strangler` activo este controlador no se
+// registra, de modo que el monolito deja de atender /vets* y esas rutas quedan servidas
+// por el microservicio vet-service a traves del gateway. Se desactiva por perfil en vez
+// de borrar la clase porque el patron manda desviar el trafico primero y limpiar el
+// codigo muerto despues; ademas asi la misma rama puede reproducir la linea base de la
+// Ronda A simplemente no activando el perfil.
+@Profile("!strangler")
 @Controller
 class VetController {
 
